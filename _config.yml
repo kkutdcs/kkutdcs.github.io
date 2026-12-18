@@ -6,4 +6,4 @@ description: "อบรมเชิงปฏิบัติการ PMS แล�
 baseurl: ""
 preview: false
 lang: th
-exclude: [README.md, Gemfile, Gemfile.lock, vendor]
+exclude: [README.md, demo, Gemfile, Gemfile.lock, vendor]
