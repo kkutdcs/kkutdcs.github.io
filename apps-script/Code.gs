@@ -36,8 +36,8 @@ var COLS = ['RegID', 'PIN', 'Registered at', 'Ticket type', 'Payment', 'Hold unt
   'Photo consent', 'Privacy accepted at', 'Workshop group', 'Emails sent', 'Notes', 'Medical licence no.'];
 
 // Payment values. Everything except Expired and Cancelled holds a place.
-// Inter-faculty: fee moved between KKU faculties, no slip. Counts as credit: confirmed with the QR code at once. The fee is still to be collected; set it to Paid when it is settled (no second email).
-// Inter-faculty check: the receipt is under the Faculty of Medicine (or unclear), which cannot use this route. Holds the place, no QR code. Decide by hand: Inter-faculty sends the QR code, Pending asks for a bank transfer (set Hold until first).
+// Inter-faculty check: chose to have the fee moved between KKU faculties. Holds the place, no slip, no QR code. A person checks the receipt first (it must not be under the Faculty of Medicine), then sets Inter-faculty to send the QR code, or Pending to ask for a bank transfer (set Hold until first).
+// Inter-faculty: checked. Confirmed with the QR code, though the fee is still to be collected; set it to Paid when it is settled (no second email).
 var PAY = ['Free', 'Pending', 'Slip to check', 'Slip problem', 'Inter-faculty', 'Inter-faculty check', 'Paid', 'Waived', 'Expired', 'Cancelled'];
 var GONE = ['Expired', 'Cancelled'];
 var CONFIRMED = ['Free', 'Inter-faculty', 'Paid', 'Waived'];
@@ -110,14 +110,13 @@ function left_(set, rows, code) {
 function register_(b) {
   var p = clean_(b), t = TICKETS[p.ticket];
   var kku = t.fee > 0 && b.pay_by === 'kku';
-  var held = kku && !kkuReceiptOk_(p.rcpt_name, p.rcpt_addr);
   var slip = t.fee && !kku && b.slip ? readSlip_(b.slip) : null;
   checkCanRegister_(p);                            // quick answer before storing a file
   return locked_(function () {
     var tab = checkCanRegister_(p), now = new Date();
     var id = newId_(tab.rows), r = {
       'RegID': id, 'PIN': newPin_(tab.rows), 'Registered at': now, 'Ticket type': t.name,
-      'Payment': held ? 'Inter-faculty check' : kku ? 'Inter-faculty' : t.fee ? 'Pending' : 'Free',
+      'Payment': kku ? 'Inter-faculty check' : t.fee ? 'Pending' : 'Free',
       'Hold until': t.fee && !kku ? new Date(now.getTime() + Number(settings_().hold_days) * 864e5) : '',
       'Name': p.title + (/^(นาย|นาง|นางสาว)$/.test(p.title) ? '' : ' ') + p.name_th,
       'Name EN': p.name_en, 'Tag name': p.tag_name || p.name_th, 'Email': p.email, 'Phone': p.phone,
@@ -129,15 +128,8 @@ function register_(b) {
     if (slip) attachSlip_(r, slip, tab.rows);
     tab.sheet.appendRow(tab.head.map(function (c) { return cell_(r[c]); }));   // the Sheet's own column order
     process_(id);
-    return { state: r.Payment === 'Free' ? 'confirmed' : held ? 'kku_check' : kku ? 'kku' : slip ? 'slip' : 'pending', id: id, holdUntil: thaiDate_(r['Hold until']) };
+    return { state: r.Payment === 'Free' ? 'confirmed' : kku ? 'kku_check' : slip ? 'slip' : 'pending', id: id, holdUntil: thaiDate_(r['Hold until']) };
   });
-}
-
-/** Can this receipt use the inter-faculty route? Not if it is under the KKU Faculty of Medicine, its physiology department or Srinagarind Hospital, or if the name is missing. */
-function kkuReceiptOk_(name, addr) {
-  if (!/[A-Za-z\u0E01-\u0E4E]{2}/.test(name)) return false;
-  var s = (name + ' ' + addr).toLowerCase().replace(/[\s.]+/g, '').replace(/(ทันต|สัตว)แพทย์?ศาสตร์/g, '');   // dentistry and veterinary medicine are other faculties
-  return !/แพทย์?ศาสตร์|คณะแพทย|สรีรวิทยา|(รพ|โรงพยาบาล)ศรีนครินทร์|facultyofmedicine|schoolofmedicine|mdkku|physiology|srinagarind/.test(s);
 }
 
 function checkCanRegister_(p) {
@@ -148,11 +140,14 @@ function checkCanRegister_(p) {
   return tab;
 }
 
+/** Removes characters nobody can see, such as the zero-width spaces that come along when Thai text is pasted. */
+function visible_(v) { return String(v == null ? '' : v).replace(/[\u00AD\u034F\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, ''); }
+
 function clean_(b) {
   var p = {}, max = { rcpt_addr: 500, allergy: 300, needs: 300 };
   ['ticket', 'title', 'name_th', 'name_en', 'tag_name', 'email', 'phone', 'line', 'profession', 'org', 'province',
    'licence', 'md_licence', 'rcpt_name', 'rcpt_addr', 'tax_id', 'diet', 'allergy', 'needs', 'photo'].forEach(function (k) {
-    p[k] = String(b[k] == null ? '' : b[k]).replace(/\s+/g, ' ').trim().slice(0, max[k] || 150);
+    p[k] = visible_(b[k]).replace(/\s+/g, ' ').trim().slice(0, max[k] || 150);
   });
   if (!TICKETS.hasOwnProperty(p.ticket)) throw fail_('invalid', 'ticket');
   var need = ['title', 'name_th', 'name_en', 'email', 'phone', 'profession', 'org'];
@@ -304,10 +299,11 @@ function message_(r, key) {
     lines = ['ได้รับการลงทะเบียนของท่านแล้ว รหัสลงทะเบียน ' + r.RegID, 'ประเภท: ' + ticket, '']
       .concat(pay, ['', 'ระบบสำรองที่นั่งไว้ถึงวันที่ ' + until + ' หากยังไม่ได้รับสลิป ที่นั่งจะเปิดให้ผู้อื่น', receipt]);
   } else if (key === 'kku') {
-    subject = 'ได้รับการลงทะเบียนแล้ว';
+    subject = 'ได้รับการลงทะเบียนแล้ว รอตรวจสอบข้อมูลใบเสร็จ';
     lines = ['ได้รับการลงทะเบียนของท่านแล้ว รหัสลงทะเบียน ' + r.RegID, 'ประเภท: ' + ticket, '',
-      'ท่านเลือกชำระค่าลงทะเบียน ' + fee + ' โดยการตัดโอนระหว่างคณะ ซึ่งใช้ไม่ได้หากใบเสร็จออกในนามคณะแพทยศาสตร์หรือโรงพยาบาลศรีนครินทร์',
-      'คณะทำงานจะตรวจสอบชื่อในใบเสร็จและติดต่อกลับเรื่องวิธีชำระเงิน ตอนนี้ท่านยังไม่ต้องโอนเงิน', 'ระบบสำรองที่นั่งของท่านไว้แล้ว'];
+      'ท่านเลือกชำระค่าลงทะเบียน ' + fee + ' โดยการตัดโอนระหว่างคณะ ตอนนี้ยังไม่ต้องโอนเงินหรือแนบสลิป และระบบสำรองที่นั่งของท่านไว้แล้ว', '',
+      'คณะทำงานจะตรวจสอบข้อมูลใบเสร็จก่อน ใช้เวลาประมาณ 1-2 วัน เมื่อตรวจสอบแล้ว ท่านจะได้รับอีเมลยืนยันพร้อม QR code สำหรับเช็คอิน',
+      'หากใบเสร็จออกในนามคณะแพทยศาสตร์หรือโรงพยาบาลศรีนครินทร์ จะตัดโอนไม่ได้ คณะทำงานจะติดต่อกลับเรื่องวิธีชำระเงิน'];
   } else if (key === 'reminder') {
     subject = 'เตือนชำระค่าลงทะเบียนภายใน ' + until;
     lines = ['ยังไม่ได้รับสลิปการโอนเงินสำหรับรหัสลงทะเบียน ' + r.RegID, '']
